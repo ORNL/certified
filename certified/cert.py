@@ -139,24 +139,42 @@ class Certified:
                     _logger.debug("Found CA signature from %s", fname.name)
                     return crt, fname.read_bytes()
 
+        # set-org writes the org-signed cert directly to id.crt (flat file) and
+        # removes id/ and CA/.  Check whether id.crt's issuer matches a signer.
+        id_crt_path = self.config / "id.crt"
+        if id_crt_path.exists():
+            id_cert = x509.load_pem_x509_certificate(id_crt_path.read_bytes())
+            issuer_name = rfc4514name(id_cert.issuer)
+            if issuer_name in signers:
+                _logger.debug("Found org-signed id.crt issued by %s", issuer_name)
+                return id_crt_path.read_bytes(), b""
+
         raise KeyError(f"Unable to find any certificate signed from any authorizers in ({signers}).")
 
     def ssl_context(self,
                     is_client : bool,
-                    srv : Optional[TrustedService] = None
+                    srv : Optional[TrustedService] = None,
+                    require_client_cert : bool = True,
                    ) -> ssl.SSLContext:
         if srv is not None:
             assert is_client, "Must be client to use TrustedService cfg."
-        ctx = ssl_context(is_client)
+        ctx = ssl_context(is_client, require_client_cert=False if not is_client and not require_client_cert else True)
         if not srv or len(srv.auths) == 0:
             _logger.debug("Will authenticate using id.crt")
             self.identity().configure_cert(ctx)
-        else: # lookup any signature trusted by the server
-            crt, chain = self.get_chain_from(srv.auths)
-            keyfile = self.config / "id.key"
-            key  = Blob.read(keyfile)
-            assert key.is_secret, f"{keyfile} has compromised file permissions."
-            LeafCert(crt, key.bytes(), chain_to_ca=[chain]).configure_cert(ctx)
+        else: # prefer a cert signed by an authority the server trusts
+            try:
+                crt, chain = self.get_chain_from(srv.auths)
+                keyfile = self.config / "id.key"
+                key  = Blob.read(keyfile)
+                assert key.is_secret, f"{keyfile} has compromised file permissions."
+                LeafCert(crt, key.bytes(), chain_to_ca=[chain]).configure_cert(ctx)
+            except KeyError:
+                # No org-signed cert yet (e.g. during initial enrollment).
+                # Present no client cert — Python ssl.CERT_OPTIONAL still
+                # validates any cert the client sends, so sending an untrusted
+                # self-signed cert would cause the server to abort the handshake.
+                _logger.debug("No cert signed by %s found; connecting without client cert", srv.auths)
             
         if is_client:
             if srv is None or srv.cert is None:
@@ -281,7 +299,8 @@ class Certified:
             except FileNotFoundError: # not created yet - OK
                 pass
             except OSError:
-                raise FileExistsError(cfg)
+                if any(cfg.iterdir()): # has files.
+                    raise FileExistsError(cfg)
         cfg.mkdir(exist_ok=True, parents=True)
 
         ca.save(cfg / "CA", False)
@@ -401,7 +420,8 @@ class Certified:
               app : Any,
               url_str : str,
               loki : Optional[Pstr] = None,
-              get_passwd : PWCallback = None) -> None:
+              get_passwd : PWCallback = None,
+              require_client_cert : bool = True) -> None:
         cfg = self.config
         url = urlparse(url_str)
 
@@ -431,7 +451,7 @@ class Certified:
 
             config.load() # https://github.com/encode/uvicorn/discussions/2339
             _logger.debug("Using Certified's custom ssl context.")
-            config.ssl = self.ssl_context(False)
+            config.ssl = self.ssl_context(False, require_client_cert=require_client_cert)
 
             capture_logs(str(app), loki)
             server = uvicorn.Server(config)

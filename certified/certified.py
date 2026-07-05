@@ -1,6 +1,6 @@
 # Command-line interface to certified
 
-import os, shutil
+import os, sys, shutil
 import asyncio
 import json
 from datetime import datetime, timedelta
@@ -171,7 +171,7 @@ def add_client(name : Annotated[
 @app.command()
 def add_service(name : Annotated[
                         str,
-                        typer.Argument(help="Service's hostname[:port][/path-prefix].")
+                        typer.Argument(help="Service's hostname. Lookup is by hostname only — do not include :port; pass the port in the call-site URL instead.")
                     ],
                crt : Annotated[
                         Path,
@@ -266,7 +266,10 @@ def introduce(crt: Annotated[
 
     cert = Certified(config)
 
-    pem_data = crt.read_bytes()
+    if str(crt) == "-":
+        pem_data = sys.stdin.buffer.read()
+    else:
+        pem_data = crt.read_bytes()
     csr : Union[x509.Certificate, x509.CertificateSigningRequest]
     try:
         csr = x509.load_pem_x509_csr(pem_data)
