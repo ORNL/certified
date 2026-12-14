@@ -28,6 +28,14 @@ certified init \
 
 `--org` and `--unit` are mutually exclusive with the positional name argument.
 
+## Key type
+
+`--key-type` chooses the key for both the CA and the identity. The default,
+`ed25519`, works between certified peers, but browsers refuse it in a server
+certificate, and Firefox cannot import it from a PKCS#12 file. For a host that
+browsers visit, or a person who will load their certificate into a browser, use
+`--key-type secp256r1` or `--key-type secp384r1`.
+
 ## What gets created
 
 ```

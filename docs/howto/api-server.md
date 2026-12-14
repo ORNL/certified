@@ -13,6 +13,12 @@ certified serve my_api.server:app https://0.0.0.0:8443
 `my_api.server:app` is the Python import path to your ASGI application object
 (same format as uvicorn).
 
+## Shutdown
+
+On SIGTERM or SIGINT, open responses get 5 seconds to finish before they are
+cancelled, so a long-lived event stream cannot hold the server up. Change it with
+`--shutdown-timeout SECONDS` (`timeout_graceful_shutdown` in `Certified.serve`).
+
 ## With verbose logging
 
 ```bash

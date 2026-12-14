@@ -28,7 +28,7 @@
 # OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 # WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-from typing import Optional, List, Callable, Union
+from typing import Optional, List, Callable, Union, Iterable, Tuple
 import datetime
 import ssl
 
@@ -49,7 +49,7 @@ from .encode import (
     KeyType,
 )
 from .serial import cert_to_pem
-from .cert_info import CertInfo
+from .cert_info import CertInfo, Validity
 
 class CA(FullCert):
     """ CA-s are used only to sign other certificates.
@@ -73,12 +73,12 @@ class CA(FullCert):
           get_pw: called to get the password to decrypt the key (if a password was set)
         """
         super().__init__(cert_bytes, private_key_bytes, get_pw)
-        assert encode.get_is_ca(self._certificate), \
-                "Loaded certificate is not a CA."
+        if not encode.get_is_ca(self._certificate):
+            raise ValueError("Loaded certificate is not a CA.")
 
     def issue_cert(self, info : CertInfo,
-                   not_before: Optional[datetime.datetime] = None,
-                   not_after: Optional[datetime.datetime] = None,
+                   not_before: Validity = None,
+                   not_after: Validity = None,
                    path_length : Optional[int] = None
                   ) -> x509.Certificate:
         """Issue the certificate described by `info`.
@@ -89,13 +89,9 @@ class CA(FullCert):
         Args:
           info: the certificate `CertInfo` object
 
-          not_before: Set the validity start date (notBefore) of the certificate.
-            This argument type is `datetime.datetime`.
-            Defaults to now.
-
-          not_after: Set the expiry date (notAfter) of the certificate. This
-            argument type is `datetime.datetime`.
-            Defaults to 365 days after `not_before`.
+          not_before, not_after: validity, overriding `info.not_before`
+            and `info.not_after`.  See `CertInfo.build`; the result
+            never extends past this CA's own validity.
 
           path_length: desired path length (None for end-entity)
 
@@ -204,9 +200,10 @@ class CA(FullCert):
         self,
         name: x509.Name,
         san: x509.SubjectAlternativeName,
-        not_before: Optional[datetime.datetime] = None,
-        not_after: Optional[datetime.datetime] = None,
-        key_type: KeyType = KeyType.ed25519
+        not_before: Validity = None,
+        not_after: Validity = None,
+        key_type: KeyType = KeyType.ed25519,
+        ext_key_usage: Optional[x509.ExtendedKeyUsage] = None,
     ) -> "LeafCert":
         """Issues a certificate. The certificate can be used for either
         servers or clients.
@@ -220,23 +217,22 @@ class CA(FullCert):
 
           san: subject alternate names -- see encode.SAN
 
-          not_before: Set the validity start date (notBefore) of the certificate.
-            This argument type is `datetime.datetime`.
-            Defaults to now.
-
-          not_after: Set the expiry date (notAfter) of the certificate. This
-            argument type is `datetime.datetime`.
-            Defaults to 365 days after `not_before`.
+          not_before, not_after: validity; see `CertInfo.build`.
 
           key_type: Set the type of key that is used for the certificate.
-            By default this is an ed25519 based key.
+            By default this is an ed25519 key, which browsers refuse in
+            a server certificate; use secp256r1 or secp384r1 for those.
+
+          ext_key_usage: extended key usage (default: TLS client and
+            server auth; see `certified.cert_info.EE_Extension`).
 
         Returns:
           LeafCert: the newly-generated certificate.
         """
 
         key = encode.PrivIface(key_type).generate() # type: ignore[union-attr]
-        info = CertInfo(name, san, key.public_key(), False)
+        info = CertInfo(name, san, key.public_key(), False,
+                        ext_key_usage = ext_key_usage)
 
         cert = self.issue_cert(info,
                     not_before = not_before,
@@ -247,6 +243,41 @@ class CA(FullCert):
         return LeafCert(
             PublicBlob(cert).bytes(),
             PrivateBlob(key).bytes()
+        )
+
+    def issue_crl(self,
+                  revoked: Iterable[Union[int, Tuple[int, datetime.datetime]]],
+                  next_update: datetime.timedelta = datetime.timedelta(days=7)
+                 ) -> x509.CertificateRevocationList:
+        """Sign a certificate revocation list.
+
+        Args:
+          revoked: serial numbers of revoked certificates, each optionally
+            paired with its revocation time (default: now)
+          next_update: how long until the next list is due.  Servers
+            that check revocation refuse every client of this CA once
+            the list is past due.
+
+        Save the result as PEM (`crl.public_bytes(Encoding.PEM)`) into a
+        server's `known_clients/` as `<name>.crl`.
+        """
+        now = datetime.datetime.now(datetime.timezone.utc)
+        builder = (x509.CertificateRevocationListBuilder()
+                   .issuer_name(self._certificate.subject)
+                   .last_update(now)
+                   .next_update(now + next_update)
+                   .add_extension(encode.get_aki(self._certificate),
+                                  critical=False))
+        for item in revoked:
+            serial, when = item if isinstance(item, tuple) else (item, now)
+            builder = builder.add_revoked_certificate(
+                x509.RevokedCertificateBuilder()
+                    .serial_number(serial)
+                    .revocation_date(when)
+                    .build())
+        return builder.sign(
+            private_key = self._private_key,
+            algorithm = encode.hash_for_pubkey(self._certificate.public_key())
         )
 
     def configure_trust(self, ctx: ssl.SSLContext) -> None:

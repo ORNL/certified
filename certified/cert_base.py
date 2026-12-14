@@ -72,14 +72,16 @@ class FullCert:
         pkey = load_pem_private_key(
                     private_key_bytes, password=password
         )
-        assert isinstance(pkey, (ed25519.Ed25519PrivateKey, ed448.Ed448PrivateKey, rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)), f"Unusable key type: {type(pkey)}"
+        if not isinstance(pkey, (ed25519.Ed25519PrivateKey, ed448.Ed448PrivateKey, rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
+            raise ValueError(f"Unusable key type: {type(pkey)}")
         self._private_key = pkey
 
     @classmethod
     def load(cls, base : Pstr, get_pw = None):
         cert = Blob.read(str(base) + ".crt")
         key  = Blob.read(str(base) + ".key")
-        assert key.is_secret, f"{str(base)+'.key'} has compromised file permissions."
+        if not key.is_secret:
+            raise ValueError(f"{str(base)+'.key'} has compromised file permissions.")
         return cls(cert.bytes(), key.bytes(), get_pw)
     
     def save(self, base : Pstr, overwrite = False):

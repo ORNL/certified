@@ -155,7 +155,7 @@ def test_intro_id(tmp_path : Path) -> None:
     service = TrustedService(url = "127.0.0.1",
                              cert = cert_to_b64(srv_ca_crt),
                              auths = ["test_auth"])
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         # bad url (parses as path for some reason)
         Certified(cli).add_service("test", service)
 

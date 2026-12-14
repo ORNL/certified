@@ -59,21 +59,29 @@ def replace_baseurl(url : URL, new_base : str) -> URL:
         Leaves all other parts of url unchanged.
     """
     new = urlparse(new_base)
-    assert new.scheme == "" or new.scheme == url.scheme, "Cannot change protocol scheme."
-    assert new.params   == "", "URL must not contain params"
-    assert new.query    == "", "URL must not contain query"
-    assert new.fragment == "", "URL must not contain fragment"
+    if new.scheme not in ("", url.scheme):
+        raise ValueError("Cannot change protocol scheme.")
+    if new.params != "":
+        raise ValueError("URL must not contain params")
+    if new.query != "":
+        raise ValueError("URL must not contain query")
+    if new.fragment != "":
+        raise ValueError("URL must not contain fragment")
 
     # find host:port combination.
     host = new.hostname
-    assert host is not None
+    if host is None:
+        raise ValueError("URL must define a hostname.")
     port = new.port
     if port is None:
-        assert new.netloc == new.hostname, "URL's netloc must define only a hostname and optional port."
+        if new.netloc != new.hostname:
+            raise ValueError("URL's netloc must define only a hostname and optional port.")
         port = url.port # keep any url port, if defined
     else:
-        assert new.netloc == f"{new.hostname}:{new.port}", "URL's netloc must define only a hostname and optional port."
-        assert url.port is None, "Cannot define port in both the server's url field and the server name."
+        if new.netloc != f"{new.hostname}:{new.port}":
+            raise ValueError("URL's netloc must define only a hostname and optional port.")
+        if url.port is not None:
+            raise ValueError("Cannot define port in both the server's url field and the server name.")
 
     # join the two paths with new at the left.
     if new.path == "":
@@ -157,7 +165,8 @@ class Certified:
                     require_client_cert : bool = True,
                    ) -> ssl.SSLContext:
         if srv is not None:
-            assert is_client, "Must be client to use TrustedService cfg."
+            if not is_client:
+                raise ValueError("Must be client to use TrustedService cfg.")
         ctx = ssl_context(is_client, require_client_cert=False if not is_client and not require_client_cert else True)
         if not srv or len(srv.auths) == 0:
             _logger.debug("Will authenticate using id.crt")
@@ -167,7 +176,8 @@ class Certified:
                 crt, chain = self.get_chain_from(srv.auths)
                 keyfile = self.config / "id.key"
                 key  = Blob.read(keyfile)
-                assert key.is_secret, f"{keyfile} has compromised file permissions."
+                if not key.is_secret:
+                    raise ValueError(f"{keyfile} has compromised file permissions.")
                 LeafCert(crt, key.bytes(), chain_to_ca=[chain]).configure_cert(ctx)
             except KeyError:
                 # No org-signed cert yet (e.g. during initial enrollment).
@@ -209,10 +219,14 @@ class Certified:
             for documentation on the attributes.
         """
         parse = urlparse(srv.url)
-        assert parse.netloc != "", "Service URL must define a hostname!"
-        assert parse.params == "", "Service URL must not use params."
-        assert parse.query  == "", "Service URL must not use query."
-        assert parse.fragment == "", "Service URL must not use fragment."
+        if parse.netloc == "":
+            raise ValueError("Service URL must define a hostname!")
+        if parse.params != "":
+            raise ValueError("Service URL must not use params.")
+        if parse.query != "":
+            raise ValueError("Service URL must not use query.")
+        if parse.fragment != "":
+            raise ValueError("Service URL must not use fragment.")
 
         fname = self.config / "known_servers" / f"{str(name)}.yaml"
         if not overwrite and fname.exists():
@@ -240,7 +254,8 @@ class Certified:
             cryptography.exceptions.InvalidSignature: If the signature fails
                        to verify.
         """
-        assert not get_is_ca(signed_cert), "Cannot use this ca certificate as a client identity."
+        if get_is_ca(signed_cert):
+            raise ValueError("Cannot use this ca certificate as a client identity.")
 
         # check that the ca_cert actually issued this certificate
         signed_cert.verify_directly_issued_by(ca_cert)
@@ -318,12 +333,13 @@ class Certified:
             that includes the current identity within
             its ssl context (connector=...).
         """
-        assert aiohttp is not None, "aiohttp is not available."
+        if aiohttp is None:
+            raise ImportError("aiohttp is not available.")
 
         # Check whether this server corresponds to a known host.
         url = urlparse(base_url)
-        assert url.port is None \
-                or url.netloc == f"{url.hostname}:{url.port}", "URL's netloc must define only a hostname and port."
+        if url.port is not None and url.netloc != f"{url.hostname}:{url.port}":
+            raise ValueError("URL's netloc must define only a hostname and port.")
 
         srv = self.lookup_server(url.hostname)
         if srv:
@@ -351,13 +367,14 @@ class Certified:
             [`AsyncClient`][certified.cert.Certified.AsyncClient] (httpx) or
             [`ClientSession`][certified.cert.Certified.ClientSession] (aiohttp).
         """
-        assert httpx is not None, "httpx is not available."
+        if httpx is None:
+            raise ImportError("httpx is not available.")
 
         # Check whether this server corresponds to
         # a known host.
         url = urlparse(base_url)
-        assert url.port is None \
-                or url.netloc == f"{url.hostname}:{url.port}", "URL's netloc must define only a hostname and port."
+        if url.port is not None and url.netloc != f"{url.hostname}:{url.port}":
+            raise ValueError("URL's netloc must define only a hostname and port.")
 
         srv = self.lookup_server(url.hostname)
         if srv:
@@ -396,11 +413,12 @@ class Certified:
                 print(r.json())
             ```
         """
-        assert httpx is not None, "httpx is not available."
+        if httpx is None:
+            raise ImportError("httpx is not available.")
 
         url = urlparse(base_url)
-        assert url.port is None \
-                or url.netloc == f"{url.hostname}:{url.port}", "URL's netloc must define only a hostname and port."
+        if url.port is not None and url.netloc != f"{url.hostname}:{url.port}":
+            raise ValueError("URL's netloc must define only a hostname and port.")
 
         srv = self.lookup_server(url.hostname)
         if srv:
@@ -421,20 +439,35 @@ class Certified:
               url_str : str,
               loki : Optional[Pstr] = None,
               get_passwd : PWCallback = None,
-              require_client_cert : bool = True) -> None:
+              require_client_cert : bool = True,
+              timeout_graceful_shutdown : Optional[int] = 5) -> None:
+        """Serve an ASGI app over mTLS until SIGINT or SIGTERM.
+
+        On shutdown, open responses (such as event streams) get
+        `timeout_graceful_shutdown` seconds to finish before they are
+        cancelled.  None waits for them indefinitely.
+        """
         cfg = self.config
         url = urlparse(url_str)
 
         if url.scheme == "https":
-            assert url.hostname is not None, "URL must define a hostname."
-            assert url.port is not None, "URL must define a port."
-            assert url.netloc == f"{url.hostname}:{url.port}", "URL's netloc must define only a hostname and port."
-            assert url.path == "", "Cannot serve a sub-path."
-            assert url.params == "", "Cannot handle URL parameters."
-            assert url.query == "", "Cannot serve specific query."
-            assert url.fragment == "", "Cannot serve specific fragment"
+            if url.hostname is None:
+                raise ValueError("URL must define a hostname.")
+            if url.port is None:
+                raise ValueError("URL must define a port.")
+            if url.netloc != f"{url.hostname}:{url.port}":
+                raise ValueError("URL's netloc must define only a hostname and port.")
+            if url.path != "":
+                raise ValueError("Cannot serve a sub-path.")
+            if url.params != "":
+                raise ValueError("Cannot handle URL parameters.")
+            if url.query != "":
+                raise ValueError("Cannot serve specific query.")
+            if url.fragment != "":
+                raise ValueError("Cannot serve specific fragment")
 
-            assert uvicorn is not None, "uvicorn is not available."
+            if uvicorn is None:
+                raise ImportError("uvicorn is not available.")
 
             config = uvicorn.Config(
                         app,
@@ -446,7 +479,8 @@ class Certified:
                         #ssl_certfile  = cfg/"id.crt",
                         #ssl_keyfile   = cfg/"id.key", # type: ignore[arg-type]
                         #ssl_keyfile_password = get_passwd, # type: ignore[arg-type]
-                        http = "h11")
+                        http = "h11",
+                        timeout_graceful_shutdown = timeout_graceful_shutdown)
 
 
             config.load() # https://github.com/encode/uvicorn/discussions/2339
