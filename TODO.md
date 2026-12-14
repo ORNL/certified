@@ -43,6 +43,13 @@ Cross-reference of code issues found during docs audit and open roadmap items.
   emits a CSR whose signature `introduce` checks.
 - [x] fixes #8: key-type guidance in `docs/howto/init.md` and `--key-type` help.
 
+### v1.3.2 — test helpers (done)
+- [x] `certified.testing`: `running_server`, `assert_refused`, `make_identity`, `join_org`,
+  `free_port`, and the fixtures from `/src/cert-pattern` (opt in with
+  `pytest_plugins = ["certified.testing"]`). `docs/howto/testing.md`.
+- [x] `Certified.set_org` (the CLI's `set-org` calls it); `fast.name_from_cert`.
+- [x] `certified.test.child_process`: the child exits when `fn` raises, and is reaped.
+
 ### v1.4.0 — x509 authn only
 - [ ] Drop biscuit. biscuit-python 0.4.0, the latest, has wheels only up to cp313. On 3.14
   its Rust build from source fails (on other Linux hosts and in GitHub CI). Remove: `ca.sign_biscuit`,

@@ -1,6 +1,6 @@
 # Command-line interface to certified
 
-import os, sys, shutil
+import sys
 import asyncio
 import json
 from datetime import datetime, timedelta
@@ -20,9 +20,9 @@ import certified.layout as layout
 from .blob import PublicBlob
 from .cert import Certified
 from .cert_info import CertInfo
-from .cert_base import load_pem_private_key
+
 from .models import TrustedService
-from .serial import cert_to_b64, b64_to_cert, cert_to_pem
+from .serial import cert_to_b64, b64_to_cert
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
@@ -383,35 +383,10 @@ def set_org(signature : Annotated[
 
     signed_cert = b64_to_cert(data["signed_cert"])
     ca_cert = b64_to_cert(data["ca_cert"])
-    cfg = layout.config(config)
-
-    # check that id.key matches this pubkey first!
-    pubkey = load_pem_private_key((cfg/"id.key").read_bytes(), None).public_key()
-    if signed_cert.public_key() != pubkey:
-        print("Error: new public key does not fit exising id.key.")
-        exit(1)
-
-    (cfg/"known_clients"/"org.crt").write_text(cert_to_pem(ca_cert))
-    (cfg/"known_servers"/"org.crt").write_text(cert_to_pem(ca_cert))
-    (cfg/"id.crt").write_text(cert_to_pem(signed_cert))
-    if (cfg/"id").is_dir():
-        shutil.rmtree(cfg/"id")
-
-    for n in ["CA.key", "CA.crt"]:
-        try:
-            os.remove(cfg/n)
-        except FileNotFoundError:
-            pass
-    if (cfg/"CA").is_dir():
-        shutil.rmtree(cfg/"CA")
-    for n in ["known_servers", "known_clients"]:
-        try:
-            os.remove(cfg/n/"self.crt")
-        except FileNotFoundError:
-            pass
+    cert = Certified(layout.config(config))
+    cert.set_org(signed_cert, ca_cert)
 
     if "services" in data:
-        cert = Certified(cfg)
         add_services(cert, data["services"], overwrite=overwrite)
     
     return 0

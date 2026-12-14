@@ -9,6 +9,8 @@ from collections.abc import Callable
 from datetime import datetime, timezone, timedelta
 
 from fastapi import Request, Depends, HTTPException, Header
+from cryptography import x509
+from cryptography.x509.oid import NameOID
 from .ca import CA
 
 from biscuit_auth import (
@@ -67,6 +69,17 @@ def name_from_peer(peer : Dict[str,Any]) -> str:
     if name is None:
         raise KeyError("No usable name in peer certificate.")
     return name
+
+def name_from_cert(cert : x509.Certificate) -> str:
+    """ The name `name_from_peer` gives a peer presenting `cert`:
+    `uid:<userid>` if the subject has one, else `cn:<common name>`
+    (the last of each, as there).
+    """
+    for oid, prefix in ((NameOID.USER_ID, "uid"), (NameOID.COMMON_NAME, "cn")):
+        attrs = cert.subject.get_attributes_for_oid(oid)
+        if attrs:
+            return f"{prefix}:{attrs[-1].value!s}"
+    raise KeyError("No usable name in certificate.")
 
 def get_clientname(request: Request) -> str:
     """ A helper to return either (in priority order)

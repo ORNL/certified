@@ -14,3 +14,4 @@ workflow; see the [CLI reference](../cli.md) for full flag listings.
 | [Call an mTLS API](api-client.md) | `message`, `Certified.Client`, `Certified.ClientSession` |
 | [Run an mTLS server](api-server.md) | `certified serve` |
 | [Rich JSON logging](logging.md) | `certified serve --loki` |
+| [Test an mTLS service](testing.md) | `certified.testing` |

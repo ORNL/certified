@@ -13,6 +13,7 @@ _logger = logging.getLogger(__name__)
 
 import yaml # type: ignore[import-untyped]
 from cryptography import x509
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 import biscuit_auth as bis
 
 import certified.layout as layout
@@ -267,6 +268,45 @@ class Certified:
         if not overwrite and fname.exists():
             raise FileExistsError(fname)
         fname.write_text(cert_to_pem(signed_cert))
+
+    def set_org(self,
+                signed_cert: x509.Certificate,
+                ca_cert: x509.Certificate) -> None:
+        """ Become a member of the org whose CA is `ca_cert`.
+
+        `signed_cert` (this identity's key, signed by `ca_cert`) replaces
+        `id.crt`, and the org's CA becomes the only trust root for both
+        clients and servers.  Removes this identity's own CA (`CA.crt`,
+        `CA.key`, `CA/`), the `id/` directory and `known_*/self.crt`.
+
+        Raises:
+            ValueError: if `signed_cert` is not for this identity's key.
+            cryptography.exceptions.InvalidSignature: if `ca_cert` did not
+                       sign `signed_cert`.
+        """
+        cfg = self.config
+        key = load_pem_private_key((cfg/"id.key").read_bytes(), None)
+        if signed_cert.public_key() != key.public_key():
+            raise ValueError("The signed certificate does not fit this identity's id.key.")
+        signed_cert.verify_directly_issued_by(ca_cert)
+
+        (cfg/"known_clients"/"org.crt").write_text(cert_to_pem(ca_cert))
+        (cfg/"known_servers"/"org.crt").write_text(cert_to_pem(ca_cert))
+        (cfg/"id.crt").write_text(cert_to_pem(signed_cert))
+        if (cfg/"id").is_dir():
+            shutil.rmtree(cfg/"id")
+        for n in ["CA.key", "CA.crt"]:
+            try:
+                os.remove(cfg/n)
+            except FileNotFoundError:
+                pass
+        if (cfg/"CA").is_dir():
+            shutil.rmtree(cfg/"CA")
+        for n in ["known_servers", "known_clients"]:
+            try:
+                os.remove(cfg/n/"self.crt")
+            except FileNotFoundError:
+                pass
 
     def lookup_public_key(self, kid: int) -> bis.PublicKey:
         # FIXME: use key serial numbers

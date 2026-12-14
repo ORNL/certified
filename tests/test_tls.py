@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.serialization import Encoding
 from certified import encode, CA, Certified
 from certified.ca import LeafCert
 from certified.serial import cert_to_pem
+from certified.testing import free_port
 from certified.wrappers import ssl_context, configure_capath
 
 def handshake(server_ctx: ssl.SSLContext, client_ctx: ssl.SSLContext) -> Dict[str, Any]:
@@ -114,11 +115,6 @@ async def stream_app(scope, receive, send):
         await send({"type": "http.response.body", "body": b"data: tick\n\n",
                     "more_body": True})
         await asyncio.sleep(0.2)
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 def test_serve_exits_with_a_response_open(tmp_path: Path) -> None:
     cert = Certified.new(encode.org_name("Org", "Unit"),
