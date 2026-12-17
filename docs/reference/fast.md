@@ -23,6 +23,10 @@ authorizing requests via [biscuit tokens](../concepts/authz.md).
 
 ::: certified.fast.name_from_peer
 
+### name_from_cert
+
+::: certified.fast.name_from_cert
+
 `PeerCert` and `ClientName` are `Annotated` type aliases suitable for use
 as FastAPI dependency parameters:
 

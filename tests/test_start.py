@@ -40,7 +40,7 @@ def test_start(tmp_path):
         cert.serve(app, "127.0.0.1:5001")
     with pytest.raises(ValueError):
         cert.serve(app, "tcp://127.0.0.1")
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         cert.serve(app, "https://127.0.0.1")
     with child_process(cert.serve, app, "https://127.0.0.1:5002"):
         connected = False

@@ -1,4 +1,4 @@
-from typing import Optional, List, Union
+from typing import Optional, List, Tuple, Union
 import datetime
 
 from cryptography import x509
@@ -37,11 +37,49 @@ EE_Usage = x509.KeyUsage(
     decipher_only=False,
 )
 
+# Default for end-entities: TLS client and server. Pass `ext_key_usage`
+# to CertInfo to ask for others, such as code signing.
 EE_Extension = x509.ExtendedKeyUsage( [
     ExtendedKeyUsageOID.CLIENT_AUTH,
     ExtendedKeyUsageOID.SERVER_AUTH,
-    ExtendedKeyUsageOID.CODE_SIGNING,
 ] )
+
+DEFAULT_LIFETIME = datetime.timedelta(days=365)
+
+Validity = Union[datetime.datetime, datetime.timedelta, None]
+
+def _utc(t : datetime.datetime) -> datetime.datetime:
+    # Naive datetimes are taken as UTC, so they compare with the issuer's dates.
+    return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+
+def resolve_validity(not_before : Validity,
+                     not_after : Validity,
+                     issuer : Optional[x509.Certificate] = None
+                    ) -> Tuple[datetime.datetime, datetime.datetime]:
+    """Settle a certificate's validity period.
+
+    A timedelta `not_before` is an offset from now, and a timedelta
+    `not_after` is a lifetime counted from `not_before`.  Missing values
+    default to now and `DEFAULT_LIFETIME`.  With an issuer, the period
+    is then clamped to the issuer's own.
+    """
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if isinstance(not_before, datetime.timedelta):
+        start = now + not_before
+    else:
+        start = _utc(not_before) if not_before else now
+    if isinstance(not_after, datetime.timedelta):
+        end = start + not_after
+    else:
+        end = _utc(not_after) if not_after else start + DEFAULT_LIFETIME
+
+    if issuer is not None:
+        start = max(start, issuer.not_valid_before_utc)
+        end   = min(end, issuer.not_valid_after_utc)
+    if end <= start:
+        raise ValueError(f"Empty validity period: {start} to {end}"
+                         + (" (clamped to the issuer's)" if issuer else ""))
+    return start, end
 
 class CertInfo:
     """Hold information from a certificate in a
@@ -51,17 +89,28 @@ class CertInfo:
     san:     subject alternate name (see `certified.encode.SAN`)
     pubkey:  public key
     is_ca:   whether this certificate is for digital signatures
+    not_before, not_after: validity used when `build` is not given one
+             (a datetime, or a timedelta: see `resolve_validity`)
+    ext_key_usage: extended key usage for an end-entity
+             (default `EE_Extension`: client and server auth)
     """
 
     subject : List[x509.NameAttribute]
     san     : List[x509.GeneralName]
     pubkey  : CertificatePublicKeyTypes
     is_ca   : bool
+    not_before : Validity
+    not_after  : Validity
+    ext_key_usage : Optional[x509.ExtendedKeyUsage]
 
     def __init__(self, subject : x509.Name,
                        san : Optional[x509.SubjectAlternativeName],
                        pubkey : CertificatePublicKeyTypes,
-                       is_ca : bool = False) -> None:
+                       is_ca : bool = False,
+                       not_before : Validity = None,
+                       not_after : Validity = None,
+                       ext_key_usage : Optional[x509.ExtendedKeyUsage] = None
+                ) -> None:
         self.subject = list(subject)
         if san:
             self.san = list(san)
@@ -69,13 +118,17 @@ class CertInfo:
             self.san = []
         self.pubkey = pubkey
         self.is_ca = is_ca
+        self.not_before = not_before
+        self.not_after = not_after
+        self.ext_key_usage = ext_key_usage
 
     @classmethod
     def load(cls, csr : Union[x509.CertificateSigningRequest,
                               x509.Certificate]
             ):
         if isinstance(csr, x509.CertificateSigningRequest):
-            assert csr.is_signature_valid, "CSR has invalid signature!"
+            if not csr.is_signature_valid:
+                raise ValueError("CSR has invalid signature!")
         is_ca = get_is_ca(csr)
 
         san : Optional[x509.SubjectAlternativeName] = None
@@ -97,7 +150,8 @@ class CertInfo:
         return cls(csr.subject, san, pubkey, is_ca)
 
     def get_name(self) -> x509.Name:
-        assert len(self.subject) > 0, "SubjectName must be non-empty."
+        if len(self.subject) == 0:
+            raise ValueError("SubjectName must be non-empty.")
         return x509.Name( self.subject )
 
     def get_san(self) -> Optional[x509.SubjectAlternativeName]:
@@ -116,20 +170,21 @@ class CertInfo:
 
     def build(self,
               issuer : Optional[x509.Certificate],
-              not_before: Optional[datetime.datetime] = None,
-              not_after: Optional[datetime.datetime] = None,
+              not_before: Validity = None,
+              not_after: Validity = None,
               path_length: Optional[int] = None
              ) -> x509.CertificateBuilder:
         """Creates a certificate builder waiting for a signature.
 
         Args:
-          not_before: Set the validity start date (notBefore) of the certificate.
-            This argument type is `datetime.datetime`.
-            Defaults to now.
+          not_before: Validity start (notBefore): a datetime, or a timedelta
+            from now.  Defaults to `self.not_before`, then to now.
 
-          not_after: Set the expiry date (notAfter) of the certificate. This
-            argument type is `datetime.datetime`.
-            Defaults to 365 days after `not_before`.
+          not_after: Expiry (notAfter): a datetime, or a timedelta counted
+            from `not_before`.  Defaults to `self.not_after`, then to
+            365 days after `not_before`.
+
+            Both are clamped to the issuer's validity.
 
           path_length: Maximum CA path length for CA certificates. Clamped to
             issuer's path length minus one if signing for a CA.
@@ -138,22 +193,22 @@ class CertInfo:
           cryptography.x509.CertificateBuilder
 
         """
-        
+        not_before, not_after = resolve_validity(
+                not_before if not_before is not None else self.not_before,
+                not_after if not_after is not None else self.not_after,
+                issuer)
+
         if issuer is None: # self-signed
             issuer_name = self.get_name()
         else:
             issuer_name = issuer.subject
             if self.is_ca:
                 plen = get_path_length(issuer)
-                assert plen is not None, "Issuer has no path length."
+                if plen is None:
+                    raise ValueError("Issuer has no path length.")
                 path_length = min(path_length or 0, plen - 1)
                 if path_length < 0:
                     raise ValueError("Unable to sign for a CA (insufficient path length).")
-            if not_before:
-                not_before = max(not_before, issuer.not_valid_before_utc)
-            if not_after:
-                not_after = min(not_after, issuer.not_valid_after_utc)
-            # FIXME: set these attributes to default values if None
 
         cert_builder = cert_builder_common(
             self.get_name(), issuer_name, self.pubkey,
@@ -170,7 +225,7 @@ class CertInfo:
         )
         if not self.is_ca:
             cert_builder = cert_builder.add_extension(
-                                EE_Extension,
+                                self.ext_key_usage or EE_Extension,
                                 critical = False)
 
         if issuer is not None:

@@ -21,7 +21,7 @@ def test_csr() -> None:
     #    print(n)
 
     info = CertInfo.load(csr)
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         print(ca.issue_cert(info))
 
     name2 = encode.org_name("Test Org.", "Section 9")
@@ -39,11 +39,11 @@ def test_csr() -> None:
         print(ca.issue_cert(info3))
 
     ca = CA.new(name, path_length=1)
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         print(ca.issue_cert(info))
 
     ca.issue_cert(info3)
 
     # self-signature
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         ca.issue_cert(CertInfo(name, None, info3.pubkey, is_ca=True))

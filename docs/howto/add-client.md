@@ -40,6 +40,24 @@ certified add-client external-org external_ca.pem \
     --config $VIRTUAL_ENV/etc/certified
 ```
 
+## Revoke a client
+
+A server checks revocation when its `known_clients/` holds certificate
+revocation lists: PEM files named `*.crl`. A CA signs one with
+`CA.issue_crl`:
+
+```python
+from cryptography.hazmat.primitives.serialization import Encoding
+crl = ca.issue_crl([revoked_serial], next_update=timedelta(days=7))
+(known_clients / "client-org.crl").write_bytes(crl.public_bytes(Encoding.PEM))
+```
+
+Once any `*.crl` is present, every client certificate is checked, and a
+client is refused unless its issuer has a current CRL here. Give every CA
+in `known_clients/` a CRL, and replace each before its `next_update`.
+The server logs a warning naming the CAs without one. Restart the server
+to load new lists.
+
 ## Authorisation
 
 `add-client` controls *authentication* — who is allowed to connect.

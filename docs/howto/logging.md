@@ -24,6 +24,35 @@ except ImportError:
 The `try/except` keeps the application importable without `certified` installed
 (useful for local development without mTLS).
 
+## Keep secrets out of the log
+
+`log_request` logs the whole query string. If secrets travel in the URL, as a
+`?token=…` link does, build the middleware with `access_logger` instead:
+
+```python
+from certified.formatter import access_logger
+app.middleware("http")(access_logger(query="keys"))                 # names only
+app.middleware("http")(access_logger(redact={"token"}))             # token=…
+app.middleware("http")(access_logger(query="none"))                 # no query
+```
+
+`redact` names are matched case-insensitively. The URL fragment is logged only in
+the default `"full"` mode. Of the request headers, only `Host`, `User-Agent` and
+`Accept` are logged; `Authorization` and `Cookie` never are.
+
+## Apps that start uvicorn themselves
+
+`certified serve` prints access records as JSON. An app that builds its own
+`uvicorn.Config` gets the same output with:
+
+```python
+from certified import formatter
+formatter.install()   # certified.access → stderr, one JSON object per line
+```
+
+`install` stops the logger from propagating, so a root handler does not print
+each record twice.
+
 ## Forward logs to Loki
 
 Pass a Loki config file when starting the server:

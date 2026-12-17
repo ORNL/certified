@@ -54,6 +54,12 @@ Example: '{"refs": [1,2], "query": "What's the weather?"}'
                         rich_help_panel="yaml-formatted message body",
                         help="If present, contents are converted to json and POST-ed to the URL.")
                 ] = None,
+         out: Annotated[
+                    Optional[Path],
+                    typer.Option("-o",
+                        rich_help_panel="Raw bytes output file",
+                        help="If present, response is saved directly to the file as raw bytes.")
+                ] = None,
          pp: Annotated[
                     bool,
                     typer.Option(
@@ -125,7 +131,12 @@ Example: -H "X-Token: ABC" gets parsed as headers = {"X-Token": "ABC"}.
     async def do_call() -> Union[int,str]:
         async with cert.ClientSession(base, headers=headers) as cli:
             async with cli.request(X.value, url, json=ddata) as resp:
-                if pp:
+                if out:
+                    # TODO: make this stream to file.
+                    msg = await resp.read()
+                    out.write_bytes(msg)
+                    msg = f"{len(msg)} bytes written."
+                elif pp:
                     msg = json.dumps(await resp.json(), indent=2)
                 else:
                     msg = await resp.text()

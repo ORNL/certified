@@ -1,17 +1,41 @@
 from typing import Optional
 from pathlib import Path
+import logging
 import ssl
 from functools import wraps
 
+from cryptography import x509
+
 from .ca import LeafCert
 
+_logger = logging.getLogger(__name__)
+
 def configure_capath(ssl_ctx : ssl.SSLContext, capath : Path) -> None:
-    data = "\n".join(f.read_text() \
-                        for f in capath.iterdir() \
-                        if f.suffix in [".crt", ".pem"]
-                    )
-    # Use cadata instead
+    """Trust the certificates (`*.crt`, `*.pem`) in `capath`.
+
+    If `capath` also holds revocation lists (`*.crl`, PEM), check every
+    peer's certificate against them.  OpenSSL then refuses a peer whose
+    issuer has no current CRL, so either every CA here gets one or none.
+    """
+    files = sorted(f for f in capath.iterdir() if f.suffix in [".crt", ".pem"])
+    data = "\n".join(f.read_text() for f in files)
     ssl_ctx.load_verify_locations(cadata=data)
+
+    crls = sorted(capath.glob("*.crl"))
+    if not crls:
+        return
+    issuers = set()
+    for f in crls:
+        # cadata accepts only certificates, so CRLs are loaded by path.
+        ssl_ctx.load_verify_locations(cafile=str(f))
+        issuers.add(x509.load_pem_x509_crl(f.read_bytes()).issuer)
+    ssl_ctx.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+    without = [f.name for f in files
+               if any(c.subject not in issuers
+                      for c in x509.load_pem_x509_certificates(f.read_bytes()))]
+    if without:
+        _logger.warning("Revocation is checked in %s, but %s have no CRL: "
+                        "peers they issued will be refused.", capath, ", ".join(without))
 
 def ssl_context(is_client: bool,
                 require_client_cert: bool = True,
@@ -30,11 +54,9 @@ def ssl_context(is_client: bool,
         #ssl_ctx.options |= ssl.OP_SINGLE_ECDH_USE
         ssl_ctx.options |= ssl.OP_NO_RENEGOTIATION
         ssl_ctx.options |= ssl.OP_NO_COMPRESSION
-    try:
-        # Accept certificates when an ancestor shows up in the trust store.
-        ssl_ctx.options |= getattr(ssl, 'VERIFY_X509_PARTIAL_CHAIN')
-    except AttributeError:
-        pass
+    # Accept certificates when an ancestor shows up in the trust store,
+    # so a trusted intermediate acts as an anchor.
+    ssl_ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     if allow_TLS_1_2:
         ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     else:

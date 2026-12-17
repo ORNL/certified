@@ -292,9 +292,10 @@ def cert_builder_common(
             not_before + datetime.timedelta(days=365)
     )
     if self_signed:
-        assert subject == issuer, "Self-signed certificate, but subject != issuer"
-    else:
-       assert subject != issuer, "Cannot have subject == issuer for normal certificate."
+        if subject != issuer:
+            raise ValueError("Self-signed certificate, but subject != issuer")
+    elif subject == issuer:
+        raise ValueError("Cannot have subject == issuer for normal certificate.")
 
     return (
         x509.CertificateBuilder()
@@ -359,7 +360,8 @@ def SAN(emails=[], hosts=[], uris=[]) -> x509.SubjectAlternativeName:
         * uris:
             - "https://dx.doi.org/10.1.1.1"
     """
-    assert sum(map(len, [emails, hosts, uris])) > 0, "No identities provided."
+    if sum(map(len, [emails, hosts, uris])) == 0:
+        raise ValueError("No identities provided.")
     return x509.SubjectAlternativeName(
                 [x509.RFC822Name(e) for e in emails]
               + [_host(ip) for ip in hosts] 

@@ -114,7 +114,8 @@ class Blob:
         ctxt : AbstractContextManager[IO[Any]]
         if append:
             if self.is_secret:
-                assert is_user_only(p)
+                if not is_user_only(p):
+                    raise ValueError(f"{p} has compromised file permissions.")
             ctxt = p.open("ab")
         else:
             if self.is_secret:

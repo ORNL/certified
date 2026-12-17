@@ -1,6 +1,6 @@
 # Command-line interface to certified
 
-import os, sys, shutil
+import sys
 import asyncio
 import json
 from datetime import datetime, timedelta
@@ -20,11 +20,12 @@ import certified.layout as layout
 from .blob import PublicBlob
 from .cert import Certified
 from .cert_info import CertInfo
-from .cert_base import load_pem_private_key
+
 from .models import TrustedService
-from .serial import cert_to_b64, b64_to_cert, cert_to_pem
+from .serial import cert_to_b64, b64_to_cert
 
 from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding
 
 app = typer.Typer()
 
@@ -99,7 +100,12 @@ Example: 'Computing Directorate'
          email: Email = [],
          host: Hostname = [],
          uri: URI = [],
-         key_type: encode.KeyType = encode.KeyType.ed25519,
+         key_type: Annotated[encode.KeyType, typer.Option(
+                        help="Key type for the CA and identity. Browsers refuse "
+                             "ed25519 in a server certificate, and Firefox cannot "
+                             "import it from PKCS#12: use secp256r1 or secp384r1 "
+                             "for hosts that browsers visit.")
+                    ] = encode.KeyType.ed25519,
          overwrite: Annotated[bool, typer.Option(
                         help="Overwrite existing config.")
                     ] = False,
@@ -110,21 +116,25 @@ Example: 'Computing Directorate'
 
     # Validate arguments
     if org or unit:
-        assert unit, "If org is defined, unit must also be defined."
-        assert org, "If unit is defined, org must also be defined."
-        #assert name is None, "If org is defined, name must not be defined."
-        assert uid is None, "If org is defined, uid must not be defined."
+        if not unit:
+            raise ValueError("If org is defined, unit must also be defined.")
+        if not org:
+            raise ValueError("If unit is defined, org must also be defined.")
+        if uid is not None:
+            raise ValueError("If org is defined, uid must not be defined.")
         xname = encode.org_name(org, unit,
                                 domain=domain.split('.'),
                                 location=(country,state,city))
     elif name:
-        assert org is None, "If name is defined, org must not be defined."
-        assert unit is None, "If name is defined, unit must not be defined."
+        if org is not None:
+            raise ValueError("If name is defined, org must not be defined.")
+        if unit is not None:
+            raise ValueError("If name is defined, unit must not be defined.")
         xname = encode.person_name(name, uname=uid,
                                    domain=domain.split('.'),
                                    location=(country,state,city))
     else:
-        raise AssertionError("Name or org must be provided.")
+        raise ValueError("Name or org must be provided.")
     if sum(map(len, [email, host, uri])) > 0:
         san  = encode.SAN(email, host, uri)
     else:
@@ -366,53 +376,36 @@ def set_org(signature : Annotated[
     Replaces certified/id.crt (with given cert).
     Adds/Replaces certified/known_*/org.crt (if present)
     """
-    assert overwrite, "This function requires --overwrite"
+    if not overwrite:
+        raise ValueError("This function requires --overwrite")
     with open(signature) as f:
         data = json.load(f)
 
     signed_cert = b64_to_cert(data["signed_cert"])
     ca_cert = b64_to_cert(data["ca_cert"])
-    cfg = layout.config(config)
-
-    # check that id.key matches this pubkey first!
-    pubkey = load_pem_private_key((cfg/"id.key").read_bytes(), None).public_key()
-    if signed_cert.public_key() != pubkey:
-        print("Error: new public key does not fit exising id.key.")
-        exit(1)
-
-    (cfg/"known_clients"/"org.crt").write_text(cert_to_pem(ca_cert))
-    (cfg/"known_servers"/"org.crt").write_text(cert_to_pem(ca_cert))
-    (cfg/"id.crt").write_text(cert_to_pem(signed_cert))
-    if (cfg/"id").is_dir():
-        shutil.rmtree(cfg/"id")
-
-    for n in ["CA.key", "CA.crt"]:
-        try:
-            os.remove(cfg/n)
-        except FileNotFoundError:
-            pass
-    if (cfg/"CA").is_dir():
-        shutil.rmtree(cfg/"CA")
-    for n in ["known_servers", "known_clients"]:
-        try:
-            os.remove(cfg/n/"self.crt")
-        except FileNotFoundError:
-            pass
+    cert = Certified(layout.config(config))
+    cert.set_org(signed_cert, ca_cert)
 
     if "services" in data:
-        cert = Certified(cfg)
         add_services(cert, data["services"], overwrite=overwrite)
     
     return 0
 
 @app.command()
-def get_ident(config : Config = None) -> int:
-    """ Create a json copy of my certificate
-    suitable for sending to a signing authority.
+def get_ident(csr: Annotated[bool, typer.Option(
+                    help="Print a certificate signing request (PEM) instead. "
+                         "Its signature proves that you hold the key.")
+                ] = False,
+              config : Config = None) -> int:
+    """ Print my identity certificate (base64 DER)
+    for sending to a signing authority's `certified introduce`.
     """
     cert = Certified(config)
-    id_cert = cert.identity().certificate
-    print(cert_to_b64(id_cert))
+    ident = cert.identity()
+    if csr:
+        print(ident.create_csr().public_bytes(Encoding.PEM).decode("ascii"), end="")
+        return 0
+    print(cert_to_b64(ident.certificate))
     #sn_cert = cert.signer().certificate
     #s = json.dumps({"cert": cert_to_b64(id_cert),
     #                "ca_cert": cert_to_b64(sn_cert)
@@ -447,6 +440,9 @@ def serve(app : Annotated[
                 ] = None,
           v : bool = typer.Option(False, "-v", help="show info-level logs"),
           vv : bool = typer.Option(False, "-vv", help="show debug-level logs"),
+          shutdown_timeout : Annotated[int, typer.Option(
+                  help="seconds open responses get to finish after SIGTERM/SIGINT")
+                ] = 5,
           config : Config = None) -> int:
     """
     Run the web server with HTTPS certificate-based trust setup.
@@ -458,7 +454,7 @@ def serve(app : Annotated[
 
     cert = Certified(config)
     _logger.info("Running %s %s", __name__, app)
-    cert.serve(app, url, loki)
+    cert.serve(app, url, loki, timeout_graceful_shutdown=shutdown_timeout)
     _logger.info("Exited %s", app)
     return 0
 

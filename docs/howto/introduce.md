@@ -15,6 +15,16 @@ certified get-ident > my_cert.b64
 # Send my_cert.b64 to the signer out-of-band (email, git, etc.)
 ```
 
+Or send a certificate signing request instead:
+
+```bash
+certified get-ident --csr > my_cert.csr
+```
+
+`introduce` accepts either. A CSR is signed with the subject's identity key, so
+`introduce` can check that whoever made it holds that key. A certificate does not
+prove this: it could have been copied from anywhere.
+
 ## Step 2 — Signer verifies and introduces
 
 The signer must verify out-of-band that `my_cert.b64` really belongs to the
